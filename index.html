@@ -60,6 +60,8 @@
         .mod-seta { font-size: 20px; opacity: 0.7; position: relative; z-index: 1; }
         .home-rodape { text-align: center; padding-bottom: 6px; }
         .home-pendentes { background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; border-radius: 12px; padding: 9px 12px; font-size: 12.5px; font-weight: 600; margin-bottom: 12px; }
+        .btn-enviar-pend { background: #d97706; color: #fff; border: none; border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+        .btn-enviar-pend:disabled { opacity: 0.7; }
         .home-conexao { font-size: 11.5px; color: var(--text-muted); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; }
         .home-conexao .dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; }
         .home-conexao .dot.off { background: #ef4444; }
@@ -740,16 +742,16 @@
                 if (regVas.length) { elS.innerText = `Hoje: ${regVas.length} lançamento(s)`; elS.style.display = 'block'; }
                 else { elS.style.display = 'none'; }
 
-                // Lançamentos salvos só no celular (ainda não enviados)
-                let pend = 0;
-                for (let i = 0; i < localStorage.length; i++) {
-                    let k = localStorage.key(i);
-                    if (!/^lince_(validade|vasilhame)_\d{2}\/\d{2}\/\d{4}$/.test(k)) continue;
-                    try { pend += JSON.parse(localStorage.getItem(k)).filter(r => String(r.linha).startsWith("LOCAL_") || r.editado).length; } catch(e) {}
-                }
+                // Lançamentos salvos só no celular (ainda não enviados), por dia
+                let lista = listarPendentesCelular();
+                let pend = lista.reduce((t, x) => t + x.qtd, 0);
                 let elP = document.getElementById('home-pendentes');
-                if (pend) { elP.innerText = `⚠️ ${pend} lançamento(s) salvos só no celular. Abra o dia e toque em Gerar para enviar.`; elP.style.display = 'block'; }
-                else { elP.style.display = 'none'; }
+                if (pend) {
+                    let dias = lista.map(x => `${x.data} (${x.modulo === 'validade' ? 'Validade' : 'Vasilhame'}): ${x.qtd}`).join("<br>");
+                    elP.innerHTML = `⚠️ <b>${pend} lançamento(s) salvos só no celular</b><div style="font-weight:500; font-size:11.5px; margin:4px 0 8px;">${dias}</div>
+                        <button id="btn-enviar-pendentes" class="btn-enviar-pend" onclick="sincronizarPendentesTodosDias(true)"><i class="ph ph-cloud-arrow-up"></i> Enviar agora</button>`;
+                    elP.style.display = 'block';
+                } else { elP.style.display = 'none'; }
 
                 let on = navigator.onLine;
                 document.getElementById('home-dot').className = 'dot' + (on ? '' : ' off');
@@ -1274,6 +1276,78 @@
             return true;
         }
 
+        // ================= ENVIO DOS PENDENTES DE TODOS OS DIAS =================
+        // O envio normal só cuida do dia aberto na tela. Esta função varre o celular e envia
+        // os lançamentos pendentes de QUALQUER dia/módulo (ex.: contagem de outro dia feita sem internet).
+        const RE_CHAVE_DIA = /^lince_(validade|vasilhame)_(\d{2}\/\d{2}\/\d{4})$/;
+
+        function listarPendentesCelular() {
+            let lista = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                let k = localStorage.key(i); let m = k && k.match(RE_CHAVE_DIA);
+                if (!m) continue;
+                try {
+                    let regs = JSON.parse(localStorage.getItem(k)) || [];
+                    let pend = regs.filter(r => String(r.linha).startsWith("LOCAL_") || r.editado);
+                    if (pend.length) lista.push({ chave: k, modulo: m[1], data: m[2], qtd: pend.length });
+                } catch(e) {}
+            }
+            return lista.sort((a, b) => a.data.split('/').reverse().join('').localeCompare(b.data.split('/').reverse().join('')));
+        }
+
+        async function sincronizarPendentesTodosDias(manual) {
+            if (isSyncing || !navigator.onLine) {
+                if (manual) mostrarToast(isSyncing ? "Já está sincronizando, aguarde..." : "Sem internet no momento.");
+                return;
+            }
+            let lista = listarPendentesCelular();
+            if (!lista.length) { if (manual) mostrarToast("✅ Nada pendente."); atualizarHome(); return; }
+
+            isSyncing = true;
+            let btn = document.getElementById('btn-enviar-pendentes');
+            if (btn) { btn.disabled = true; btn.innerText = "Enviando..."; }
+            let enviados = 0, falhas = 0;
+
+            for (let item of lista) {
+                let ativo = (item.modulo === moduloAtivo && item.data === dataAtiva);
+                let regs = ativo ? registrosDoDiaAtivo : (JSON.parse(localStorage.getItem(item.chave)) || []);
+                let pend = regs.filter(r => String(r.linha).startsWith("LOCAL_") || r.editado);
+                if (!pend.length) continue;
+                let ids = pend.map(r => r.linha);
+                try {
+                    let res = await chamarAPI({ acao: 'salvar_lote', modulo: item.modulo, registros: pend });
+                    if (!res || !res.sucesso) { falhas += pend.length; continue; }
+                    // enviados: tira os LOCAL_ (voltam do servidor quando o dia for aberto) e limpa o "editado"
+                    let atual = ativo ? registrosDoDiaAtivo : (JSON.parse(localStorage.getItem(item.chave)) || []);
+                    atual = atual.filter(r => !(String(r.linha).startsWith("LOCAL_") && ids.includes(r.linha)));
+                    atual.forEach(r => { if (ids.includes(r.linha)) r.editado = false; });
+                    if (ativo) { registrosDoDiaAtivo = atual; salvarNoCelular(); }
+                    else localStorage.setItem(item.chave, JSON.stringify(atual));
+                    enviados += pend.length;
+                } catch(e) { falhas += pend.length; }
+            }
+
+            isSyncing = false;
+            // limpa o histórico guardado para buscar as datas novas do servidor
+            localStorage.removeItem('lince_hist_validade'); localStorage.removeItem('lince_hist_vasilhame');
+            if (document.getElementById('tela-dia').style.display !== 'none' && dataAtiva) abrirDia(dataAtiva);
+            atualizarHome();
+            if (manual || enviados) mostrarToast(falhas ? `⚠️ ${enviados} enviado(s), ${falhas} com erro. Tente de novo.` : `✅ ${enviados} lançamento(s) enviado(s)!`);
+        }
+
+        // Apaga do celular dias com mais de 30 dias que não têm nada pendente (libera memória)
+        function limparCacheAntigo() {
+            let limite = new Date(); limite.setDate(limite.getDate() - 30);
+            let apagar = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                let k = localStorage.key(i); let m = k && k.match(RE_CHAVE_DIA);
+                if (!m) continue;
+                let p = m[2].split('/'); if (new Date(p[2], p[1]-1, p[0]) >= limite) continue;
+                try { if (!(JSON.parse(localStorage.getItem(k)) || []).some(r => String(r.linha).startsWith("LOCAL_") || r.editado)) apagar.push(k); } catch(e) { apagar.push(k); }
+            }
+            apagar.forEach(k => localStorage.removeItem(k));
+        }
+
         async function acionarGerarRelatorio() {
             let btn = document.getElementById('btn-gerar-relatorio');
             let user = "";
@@ -1318,12 +1392,18 @@
             });
         }
 
-        setInterval(() => { if (moduloAtivo && dataAtiva && navigator.onLine) executarSincronizacao(false); }, 300000);
+        setInterval(async () => {
+            if (!navigator.onLine) return;
+            if (moduloAtivo && dataAtiva) await executarSincronizacao(false);
+            sincronizarPendentesTodosDias(false);
+        }, 300000);
+        setTimeout(() => { limparCacheAntigo(); sincronizarPendentesTodosDias(false); }, 4000);
+        window.addEventListener('online', () => setTimeout(() => sincronizarPendentesTodosDias(false), 2000));
 
         document.addEventListener("visibilitychange", function() {
-            if (document.visibilityState === 'visible' && moduloAtivo && dataAtiva && navigator.onLine) {
-                executarSincronizacao(false);
-            }
+            if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+            let p = (moduloAtivo && dataAtiva) ? executarSincronizacao(false) : Promise.resolve();
+            p.then(() => sincronizarPendentesTodosDias(false));
         });
     </script>
 </body>
