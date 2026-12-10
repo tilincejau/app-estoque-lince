@@ -192,6 +192,12 @@
         .rec-btns button.sim.ativo { background: #d1fae5; border-color: #10b981; color: #047857; }
         .rec-btns button.nao.ativo { background: #fee2e2; border-color: #ef4444; color: #b91c1c; }
         .rec-status { font-size: 10.5px; font-weight: 600; margin-top: 5px; color: #9ca3af; }
+        .rec-hint { font-size: 11px; font-weight: 700; color: #b91c1c; margin: -3px 0 7px; }
+        .rec-sec { font-size: 11px; font-weight: 700; color: #1e40af; background: #eff6ff; padding: 6px 12px; border-top: 1px solid #dbeafe; }
+        .rec-item.aguardando { background: #f8fafc; }
+        .rec-aguard { font-size: 11px; font-weight: 600; color: #1e40af; }
+        .rec-carregando { padding: 12px; font-size: 12.5px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
+        #form-recolhas .rec-card { margin: -6px 0 15px; }
 
         #toast { visibility: hidden; min-width: 250px; background-color: #1f2937; color: #fff; text-align: center; border-radius: 30px; padding: 14px; position: fixed; z-index: 10000; left: 50%; bottom: 80px; transform: translateX(-50%); font-size: 14px; font-weight: 600; box-shadow: 0px 8px 20px rgba(0,0,0,0.3); opacity: 0; transition: opacity 0.3s, bottom 0.3s; }
         #toast.show { visibility: visible; opacity: 1; bottom: 100px; }
@@ -318,7 +324,8 @@
 
             <div id="campos-vasilhame" style="display: none;">
                 <label class="info-label">Vasilhame Padrão: <span style="color:red">*</span></label>
-                <select id="form-vasilhame" class="input-campo" onchange="ajustarCamposVasilhame()"></select>
+                <select id="form-vasilhame" class="input-campo" onchange="ajustarCamposVasilhame(); renderizarRecolhasForm();"></select>
+                <div id="form-recolhas" style="display:none;"></div>
 
                 <label class="info-label">Local da Contagem: <span style="color:red">*</span></label>
                 <select id="form-local" class="input-campo">
@@ -760,7 +767,12 @@
                 // Vasilhame: lançamentos de hoje
                 let regVas = JSON.parse(localStorage.getItem('lince_vasilhame_' + hoje) || "[]");
                 let elS = document.getElementById('home-status-vasilhame');
-                if (regVas.length) { elS.innerText = `Hoje: ${regVas.length} lançamento(s)`; elS.style.display = 'block'; }
+                let recHoje = lerRecolhasCache(hoje);
+                let paraConferir = recHoje.itens.filter(it => !it.jaConfirmadoEm && !(recHoje.pend[it.chave] !== undefined ? recHoje.pend[it.chave] : it.retornou)).length;
+                let partesS = [];
+                if (regVas.length) partesS.push(`Hoje: ${regVas.length} lançamento(s)`);
+                if (paraConferir) partesS.push(`🚚 ${paraConferir} recolha(s) para conferir`);
+                if (partesS.length) { elS.innerText = partesS.join(" • "); elS.style.display = 'block'; }
                 else { elS.style.display = 'none'; }
 
                 // Lançamentos salvos só no celular (ainda não enviados), por dia
@@ -785,6 +797,7 @@
 
         async function abrirHistorico(modulo) {
             moduloAtivo = modulo;
+            if (modulo === 'vasilhame') carregarRecolhas(hojeBR());
             esconderTudo(); document.getElementById('tela-historico').style.display = 'flex';
             document.getElementById('titulo-historico').innerText = "HISTÓRICO DE " + (modulo === 'vasilhame' ? "VASILHAMES" : "VALIDADE");
 
@@ -990,73 +1003,124 @@
 
         function chaveRecolhas(d) { return 'lince_recolhas_' + d; }
         function lerRecolhasCache(d) {
-            try { let c = JSON.parse(localStorage.getItem(chaveRecolhas(d))); return { itens: (c && c.itens) || [], pend: (c && c.pend) || {} }; }
-            catch(e) { return { itens: [], pend: {} }; }
+            try { let c = JSON.parse(localStorage.getItem(chaveRecolhas(d))); return { itens: (c && c.itens) || [], pend: (c && c.pend) || {}, nomes: (c && c.nomes) || {} }; }
+            catch(e) { return { itens: [], pend: {}, nomes: {} }; }
         }
-        function gravarRecolhasCache(d, obj) { localStorage.setItem(chaveRecolhas(d), JSON.stringify({ itens: obj.itens, pend: obj.pend })); }
+        function gravarRecolhasCache(d, obj) { localStorage.setItem(chaveRecolhas(d), JSON.stringify({ itens: obj.itens, pend: obj.pend, nomes: obj.nomes || {} })); }
         function respostaRecolha(it) { return recolhasDia.pend[it.chave] !== undefined ? recolhasDia.pend[it.chave] : (it.retornou || ""); }
-        function recolhasSemResposta() { return recolhasDia.itens.filter(it => !respostaRecolha(it)).length; }
+        function recolhasSemResposta() { return recolhasDia.itens.filter(it => !it.jaConfirmadoEm && !respostaRecolha(it)).length; }
+
+        function normNome(t) { return String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toLowerCase().replace(/\s+/g, " "); }
+        function recolhaAguardando(it) { return !!it.jaConfirmadoEm; }   // confirmado em outra contagem, aguardando baixa no sistema
 
         async function carregarRecolhas(d) {
             let painel = document.getElementById('painel-recolhas');
             if (moduloAtivo !== 'vasilhame') { painel.style.display = 'none'; return; }
-            let c = lerRecolhasCache(d);
-            recolhasDia = { data: d, itens: c.itens, pend: c.pend };
-            recolhasAberto = null;
-            renderizarRecolhas();
-            if (!navigator.onLine) return;
+            if (recolhasDia.data !== d) {
+                let c = lerRecolhasCache(d);
+                recolhasDia = { data: d, itens: c.itens, pend: c.pend, nomes: c.nomes || {}, carregando: true };
+                recolhasAberto = null;
+            } else { recolhasDia.carregando = true; }
+            renderizarRecolhas(); renderizarRecolhasForm();
+            if (!navigator.onLine) { recolhasDia.carregando = false; renderizarRecolhas(); return; }
             await enviarRespostasRecolha(d);
             try {
                 let res = await chamarAPI({ acao: 'buscar_recolhas', data: d });
                 if (res && res.sucesso && recolhasDia.data === d) {
                     recolhasDia.itens = res.itens || [];
-                    gravarRecolhasCache(d, recolhasDia);
-                    renderizarRecolhas();
+                    recolhasDia.nomes = res.nomes || recolhasDia.nomes || {};
                 }
             } catch(e) {}
+            if (recolhasDia.data === d) {
+                recolhasDia.carregando = false;
+                gravarRecolhasCache(d, recolhasDia);
+                renderizarRecolhas(); renderizarRecolhasForm(); atualizarHome();
+            }
+        }
+
+        // HTML de um item (com botões) ou, se já confirmado antes, só o aviso de "aguardando baixa"
+        function htmlItemRecolha(it, i, mostrarVasilhame) {
+            let cab = `<div class="rec-linha1"><span>${mostrarVasilhame ? escHtml(it.vasilhame) : escHtml(it.fantasia || it.cliente)}</span><b>${fmtNum(it.qtd)}</b></div>
+                <div class="rec-linha2">${mostrarVasilhame ? escHtml(it.fantasia || it.cliente) + '<br>' : ''}Comodato ${escHtml(it.comodato)} • Pedido ${escHtml((it.pedidos || []).join(', '))}</div>`;
+            if (recolhaAguardando(it)) {
+                return `<div class="rec-item aguardando">${cab}
+                    <div class="rec-aguard">✅ Retornou (confirmado em ${escHtml(it.jaConfirmadoEm)}). Ainda sem baixa no sistema: <b>não entra no CEV</b>, para não duplicar.</div></div>`;
+            }
+            let r = respostaRecolha(it);
+            let pendente = recolhasDia.pend[it.chave] !== undefined;
+            let status = r === 'SIM' ? 'Abate do CEV (já está no estoque)' : r === 'NAO' ? 'Continua no CEV (ainda no cliente)' : 'Sem resposta: será abatido do CEV';
+            return `<div class="rec-item">${cab}
+                ${it.naoRetornouEm && !r ? `<div class="rec-hint">⚠️ Na contagem de ${escHtml(it.naoRetornouEm)}: NÃO retornou. E hoje?</div>` : ''}
+                <div class="rec-btns">
+                    <button class="sim ${r === 'SIM' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'SIM')"><i class="ph ph-check-circle"></i> Retornou</button>
+                    <button class="nao ${r === 'NAO' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'NAO')"><i class="ph ph-x-circle"></i> Não retornou</button>
+                </div>
+                <div class="rec-status">${status}${pendente ? ' • ⏳ enviando...' : ''}</div>
+            </div>`;
         }
 
         function renderizarRecolhas() {
             let painel = document.getElementById('painel-recolhas');
             let visivelDia = document.getElementById('lista-resumo-dia').style.display !== 'none';
-            if (moduloAtivo !== 'vasilhame' || !recolhasDia.itens.length || !visivelDia) { painel.style.display = 'none'; return; }
+            if (moduloAtivo !== 'vasilhame' || !visivelDia) { painel.style.display = 'none'; return; }
+            if (!recolhasDia.itens.length) {
+                if (recolhasDia.carregando) {
+                    painel.innerHTML = `<div class="rec-card"><div class="rec-carregando"><i class="ph ph-spinner ph-spin"></i> Carregando recolhas em aberto...</div></div>`;
+                    painel.style.display = 'block';
+                } else { painel.style.display = 'none'; }
+                return;
+            }
+            let responder = recolhasDia.itens.map((it, i) => ({ it, i })).filter(x => !recolhaAguardando(x.it));
+            let aguardando = recolhasDia.itens.map((it, i) => ({ it, i })).filter(x => recolhaAguardando(x.it));
             let semResp = recolhasSemResposta();
             let aberto = recolhasAberto === null ? semResp > 0 : recolhasAberto;
+            let resumo = semResp ? `${semResp} sem resposta` : (responder.length ? '✓ respondidas' : '✓ nada a responder');
             let html = `<div class="rec-card ${semResp ? 'tem-pendente' : ''}">
                 <div class="rec-topo" onclick="recolhasAberto = !${aberto}; renderizarRecolhas();">
                     <i class="ph ph-truck" style="font-size:18px;"></i> Recolhas em aberto (${recolhasDia.itens.length})
-                    <span class="rec-cont">${semResp ? semResp + ' sem resposta' : '✓ todas respondidas'}</span>
+                    <span class="rec-cont">${resumo}</span>
                     <i class="ph ph-caret-${aberto ? 'up' : 'down'}"></i>
                 </div>`;
             if (aberto) {
-                html += `<div class="rec-ajuda">O vasilhame destes pedidos <b>já voltou para o estoque</b>?<br>
-                    <b style="color:#047857;">Retornou</b> = está no estoque, sai do CEV. <b style="color:#b91c1c;">Não retornou</b> = continua no CEV.</div>`;
-                recolhasDia.itens.forEach((it, i) => {
-                    let r = respostaRecolha(it);
-                    let pendente = recolhasDia.pend[it.chave] !== undefined;
-                    let status = r === 'SIM' ? 'Abate do CEV (já está no estoque)' : r === 'NAO' ? 'Continua no CEV (ainda no cliente)' : 'Sem resposta: será abatido do CEV';
-                    html += `<div class="rec-item">
-                        <div class="rec-linha1"><span>${escHtml(it.vasilhame)}</span><b>${fmtNum(it.qtd)}</b></div>
-                        <div class="rec-linha2">${escHtml(it.fantasia || it.cliente)}<br>Comodato ${escHtml(it.comodato)} • Pedido ${escHtml((it.pedidos || []).join(', '))}</div>
-                        <div class="rec-btns">
-                            <button class="sim ${r === 'SIM' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'SIM')"><i class="ph ph-check-circle"></i> Retornou</button>
-                            <button class="nao ${r === 'NAO' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'NAO')"><i class="ph ph-x-circle"></i> Não retornou</button>
-                        </div>
-                        <div class="rec-status">${status}${pendente ? ' • ⏳ enviando...' : ''}</div>
-                    </div>`;
-                });
+                if (responder.length) {
+                    html += `<div class="rec-ajuda">O vasilhame destes pedidos <b>já voltou para o estoque</b>?<br>
+                        <b style="color:#047857;">Retornou</b> = está no estoque, sai do CEV. <b style="color:#b91c1c;">Não retornou</b> = continua no CEV.</div>`;
+                    responder.forEach(x => html += htmlItemRecolha(x.it, x.i, true));
+                }
+                if (aguardando.length) {
+                    html += `<div class="rec-sec">Aguardando baixa no sistema (${aguardando.length}): já confirmados, não precisam de resposta</div>`;
+                    aguardando.forEach(x => html += htmlItemRecolha(x.it, x.i, true));
+                }
             }
             painel.innerHTML = html + `</div>`;
             painel.style.display = 'block';
         }
 
+        // No formulário: recolhas em aberto do vasilhame escolhido
+        function renderizarRecolhasForm() {
+            let box = document.getElementById('form-recolhas');
+            let vas = document.getElementById('form-vasilhame').value;
+            if (moduloAtivo !== 'vasilhame' || !vas || recolhasDia.data !== dataAtiva) { box.style.display = 'none'; return; }
+            let padrao = (recolhasDia.nomes || {})[normNome(vas)] || vas;
+            let lista = recolhasDia.itens.map((it, i) => ({ it, i })).filter(x => normNome(x.it.vasilhame) === normNome(padrao));
+            if (!lista.length) { box.style.display = 'none'; return; }
+            let semResp = lista.filter(x => !recolhaAguardando(x.it) && !respostaRecolha(x.it)).length;
+            let html = `<div class="rec-card ${semResp ? 'tem-pendente' : ''}">
+                <div class="rec-topo" style="cursor:default;"><i class="ph ph-truck" style="font-size:18px;"></i> Recolhas em aberto deste vasilhame
+                    <span class="rec-cont">${semResp ? semResp + ' sem resposta' : '✓ ok'}</span></div>
+                <div class="rec-ajuda">Já voltou para o estoque? <b style="color:#047857;">Retornou</b> = sai do CEV. <b style="color:#b91c1c;">Não retornou</b> = continua no CEV.</div>`;
+            lista.forEach(x => html += htmlItemRecolha(x.it, x.i, false));
+            box.innerHTML = html + `</div>`;
+            box.style.display = 'block';
+        }
+
         function responderRecolha(i, valor) {
-            let it = recolhasDia.itens[i]; if (!it) return;
+            let it = recolhasDia.itens[i]; if (!it || recolhaAguardando(it)) return;
             recolhasAberto = true;
             // tocar de novo no mesmo botão desmarca
             recolhasDia.pend[it.chave] = respostaRecolha(it) === valor ? "" : valor;
             gravarRecolhasCache(recolhasDia.data, recolhasDia);
-            renderizarRecolhas();
+            renderizarRecolhas(); renderizarRecolhasForm();
             enviarRespostasRecolha(recolhasDia.data);
         }
 
@@ -1077,7 +1141,7 @@
                     if (atual.pend[k] === envio[k]) delete atual.pend[k];
                 });
                 gravarRecolhasCache(d, atual);
-                if (atual === recolhasDia) renderizarRecolhas();
+                if (atual === recolhasDia) { renderizarRecolhas(); renderizarRecolhasForm(); }
                 return Object.keys(atual.pend).length === 0;
             } catch(e) { return false; }
         }
@@ -1191,6 +1255,7 @@
                 document.getElementById('form-avulsas').value = r.avulsas; document.getElementById('form-barril').value = r.barril;
                 document.getElementById('form-cilindros').value = r.cilindros || 0;
                 ajustarCamposVasilhame();
+                renderizarRecolhasForm();
             } else {
                 // ao editar, o total salvo aparece em Caixa(s) e Avulso(s) (palete/lastro zerados)
                 document.getElementById('form-produto').value = r.produto;
@@ -1229,6 +1294,7 @@
                 document.getElementById('btn-excluir').style.display = 'none';
                 if (moduloAtivo === 'vasilhame') ajustarCamposVasilhame();
                 if (moduloAtivo === 'validade') mostrarEscolhaProduto();
+                renderizarRecolhasForm();
             } else { document.getElementById('btn-excluir').style.display = 'flex'; }
         }
 
