@@ -175,6 +175,24 @@
         .prod-contagem { font-size: 11px; font-weight: 700; margin-top: 5px; color: #059669; }
         .prod-contagem.primeira { color: #d97706; }
 
+        /* Recolhas em aberto (Vasilhame) */
+        .rec-card { background: #fff; border: 1.5px solid #bfdbfe; border-radius: 14px; margin-bottom: 12px; overflow: hidden; }
+        .rec-card.tem-pendente { border-color: #fdba74; }
+        .rec-topo { display: flex; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; font-size: 13.5px; font-weight: 700; color: #1e3a8a; background: #eff6ff; }
+        .rec-card.tem-pendente .rec-topo { background: #fff7ed; color: #9a3412; }
+        .rec-topo .rec-cont { margin-left: auto; font-size: 11.5px; font-weight: 700; border-radius: 10px; padding: 3px 8px; background: #dbeafe; color: #1e40af; white-space: nowrap; }
+        .rec-card.tem-pendente .rec-cont { background: #fed7aa; color: #9a3412; }
+        .rec-ajuda { font-size: 11.5px; color: var(--text-muted); padding: 8px 12px 4px; line-height: 1.35; }
+        .rec-item { padding: 9px 12px; border-top: 1px solid #f1f5f9; }
+        .rec-linha1 { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 700; color: var(--text-main); }
+        .rec-linha1 b { color: #1e40af; white-space: nowrap; }
+        .rec-linha2 { font-size: 11px; color: var(--text-muted); margin: 2px 0 7px; line-height: 1.3; }
+        .rec-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        .rec-btns button { border: 1.5px solid var(--border-color); background: #f9fafb; color: #4b5563; border-radius: 10px; padding: 8px 6px; font-size: 12.5px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; }
+        .rec-btns button.sim.ativo { background: #d1fae5; border-color: #10b981; color: #047857; }
+        .rec-btns button.nao.ativo { background: #fee2e2; border-color: #ef4444; color: #b91c1c; }
+        .rec-status { font-size: 10.5px; font-weight: 600; margin-top: 5px; color: #9ca3af; }
+
         #toast { visibility: hidden; min-width: 250px; background-color: #1f2937; color: #fff; text-align: center; border-radius: 30px; padding: 14px; position: fixed; z-index: 10000; left: 50%; bottom: 80px; transform: translateX(-50%); font-size: 14px; font-weight: 600; box-shadow: 0px 8px 20px rgba(0,0,0,0.3); opacity: 0; transition: opacity 0.3s, bottom 0.3s; }
         #toast.show { visibility: visible; opacity: 1; bottom: 100px; }
 
@@ -270,6 +288,9 @@
             </div>
             <input type="text" id="filtro-dia" class="input-campo filtro-dia" placeholder="Filtrar por nome ou código..." autocomplete="off" oninput="renderizarResumoDia()">
         </div>
+
+        <!-- Recolhas em aberto (só Vasilhame): o conferente diz se o vasilhame já voltou ao estoque -->
+        <div id="painel-recolhas" style="display:none;"></div>
 
         <div id="lista-resumo-dia"></div>
         <div id="lista-detalhes-dia" style="display: none;"></div>
@@ -743,11 +764,12 @@
                 else { elS.style.display = 'none'; }
 
                 // Lançamentos salvos só no celular (ainda não enviados), por dia
-                let lista = listarPendentesCelular();
+                let lista = listarPendentesCelular().map(x => ({ data: x.data, qtd: x.qtd, rotulo: x.modulo === 'validade' ? 'Validade' : 'Vasilhame' }))
+                    .concat(listarRecolhasPendentes().map(x => ({ data: x.data, qtd: x.qtd, rotulo: 'Respostas de recolha' })));
                 let pend = lista.reduce((t, x) => t + x.qtd, 0);
                 let elP = document.getElementById('home-pendentes');
                 if (pend) {
-                    let dias = lista.map(x => `${x.data} (${x.modulo === 'validade' ? 'Validade' : 'Vasilhame'}): ${x.qtd}`).join("<br>");
+                    let dias = lista.map(x => `${x.data} (${x.rotulo}): ${x.qtd}`).join("<br>");
                     elP.innerHTML = `⚠️ <b>${pend} lançamento(s) salvos só no celular</b><div style="font-weight:500; font-size:11.5px; margin:4px 0 8px;">${dias}</div>
                         <button id="btn-enviar-pendentes" class="btn-enviar-pend" onclick="sincronizarPendentesTodosDias(true)"><i class="ph ph-cloud-arrow-up"></i> Enviar agora</button>`;
                     elP.style.display = 'block';
@@ -816,6 +838,7 @@
             document.getElementById('filtro-dia').value = "";
             document.getElementById('painel-progresso').style.display = moduloAtivo === 'validade' ? 'block' : 'none';
             mostrarResumoDia();
+            carregarRecolhas(dataStr);
             document.getElementById('lista-resumo-dia').innerHTML = "<p style='text-align:center;'>Carregando registros...</p>";
 
             let cacheLocal = localStorage.getItem(`lince_${moduloAtivo}_${dataAtiva}`);
@@ -866,6 +889,7 @@
             document.getElementById('lista-resumo-dia').style.display = 'block';
             if (moduloAtivo === 'validade') document.getElementById('painel-progresso').style.display = 'block';
             document.getElementById('btn-voltar-dia').onclick = () => abrirHistorico(moduloAtivo);
+            renderizarRecolhas();
         }
 
         function trocarAbaDia(aba) { abaDia = aba; renderizarResumoDia(); }
@@ -956,6 +980,119 @@
             container.innerHTML = html;
         }
 
+        // ================= RECOLHAS EM ABERTO (VASILHAME) =================
+        // Pedidos de recolha em aberto no sistema. O conferente responde se o vasilhame já voltou ao estoque:
+        //   Retornou      -> já está no estoque: abate do CEV (não conta duas vezes)
+        //   Não retornou  -> ainda está no cliente: continua no CEV
+        //   Sem resposta  -> abate (regra antiga)
+        let recolhasDia = { data: "", itens: [], pend: {} };   // pend = respostas ainda não enviadas { chave: "SIM"|"NAO"|"" }
+        let recolhasAberto = null;                            // painel aberto/fechado (null = automático)
+
+        function chaveRecolhas(d) { return 'lince_recolhas_' + d; }
+        function lerRecolhasCache(d) {
+            try { let c = JSON.parse(localStorage.getItem(chaveRecolhas(d))); return { itens: (c && c.itens) || [], pend: (c && c.pend) || {} }; }
+            catch(e) { return { itens: [], pend: {} }; }
+        }
+        function gravarRecolhasCache(d, obj) { localStorage.setItem(chaveRecolhas(d), JSON.stringify({ itens: obj.itens, pend: obj.pend })); }
+        function respostaRecolha(it) { return recolhasDia.pend[it.chave] !== undefined ? recolhasDia.pend[it.chave] : (it.retornou || ""); }
+        function recolhasSemResposta() { return recolhasDia.itens.filter(it => !respostaRecolha(it)).length; }
+
+        async function carregarRecolhas(d) {
+            let painel = document.getElementById('painel-recolhas');
+            if (moduloAtivo !== 'vasilhame') { painel.style.display = 'none'; return; }
+            let c = lerRecolhasCache(d);
+            recolhasDia = { data: d, itens: c.itens, pend: c.pend };
+            recolhasAberto = null;
+            renderizarRecolhas();
+            if (!navigator.onLine) return;
+            await enviarRespostasRecolha(d);
+            try {
+                let res = await chamarAPI({ acao: 'buscar_recolhas', data: d });
+                if (res && res.sucesso && recolhasDia.data === d) {
+                    recolhasDia.itens = res.itens || [];
+                    gravarRecolhasCache(d, recolhasDia);
+                    renderizarRecolhas();
+                }
+            } catch(e) {}
+        }
+
+        function renderizarRecolhas() {
+            let painel = document.getElementById('painel-recolhas');
+            let visivelDia = document.getElementById('lista-resumo-dia').style.display !== 'none';
+            if (moduloAtivo !== 'vasilhame' || !recolhasDia.itens.length || !visivelDia) { painel.style.display = 'none'; return; }
+            let semResp = recolhasSemResposta();
+            let aberto = recolhasAberto === null ? semResp > 0 : recolhasAberto;
+            let html = `<div class="rec-card ${semResp ? 'tem-pendente' : ''}">
+                <div class="rec-topo" onclick="recolhasAberto = !${aberto}; renderizarRecolhas();">
+                    <i class="ph ph-truck" style="font-size:18px;"></i> Recolhas em aberto (${recolhasDia.itens.length})
+                    <span class="rec-cont">${semResp ? semResp + ' sem resposta' : '✓ todas respondidas'}</span>
+                    <i class="ph ph-caret-${aberto ? 'up' : 'down'}"></i>
+                </div>`;
+            if (aberto) {
+                html += `<div class="rec-ajuda">O vasilhame destes pedidos <b>já voltou para o estoque</b>?<br>
+                    <b style="color:#047857;">Retornou</b> = está no estoque, sai do CEV. <b style="color:#b91c1c;">Não retornou</b> = continua no CEV.</div>`;
+                recolhasDia.itens.forEach((it, i) => {
+                    let r = respostaRecolha(it);
+                    let pendente = recolhasDia.pend[it.chave] !== undefined;
+                    let status = r === 'SIM' ? 'Abate do CEV (já está no estoque)' : r === 'NAO' ? 'Continua no CEV (ainda no cliente)' : 'Sem resposta: será abatido do CEV';
+                    html += `<div class="rec-item">
+                        <div class="rec-linha1"><span>${escHtml(it.vasilhame)}</span><b>${fmtNum(it.qtd)}</b></div>
+                        <div class="rec-linha2">${escHtml(it.fantasia || it.cliente)}<br>Comodato ${escHtml(it.comodato)} • Pedido ${escHtml((it.pedidos || []).join(', '))}</div>
+                        <div class="rec-btns">
+                            <button class="sim ${r === 'SIM' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'SIM')"><i class="ph ph-check-circle"></i> Retornou</button>
+                            <button class="nao ${r === 'NAO' ? 'ativo' : ''}" onclick="responderRecolha(${i}, 'NAO')"><i class="ph ph-x-circle"></i> Não retornou</button>
+                        </div>
+                        <div class="rec-status">${status}${pendente ? ' • ⏳ enviando...' : ''}</div>
+                    </div>`;
+                });
+            }
+            painel.innerHTML = html + `</div>`;
+            painel.style.display = 'block';
+        }
+
+        function responderRecolha(i, valor) {
+            let it = recolhasDia.itens[i]; if (!it) return;
+            recolhasAberto = true;
+            // tocar de novo no mesmo botão desmarca
+            recolhasDia.pend[it.chave] = respostaRecolha(it) === valor ? "" : valor;
+            gravarRecolhasCache(recolhasDia.data, recolhasDia);
+            renderizarRecolhas();
+            enviarRespostasRecolha(recolhasDia.data);
+        }
+
+        // Envia as respostas guardadas no celular de uma data. Retorna true se não sobrou nada pendente.
+        async function enviarRespostasRecolha(d) {
+            let alvo = d === recolhasDia.data ? recolhasDia : lerRecolhasCache(d);
+            let envio = Object.assign({}, alvo.pend);
+            let chaves = Object.keys(envio);
+            if (!chaves.length) return true;
+            if (!navigator.onLine) return false;
+            let conferente = document.getElementById('form-usuario').value || "MARIO CELSO DEVIDE";
+            try {
+                let res = await chamarAPI({ acao: 'salvar_recolhas', data: d, conferente: conferente, respostas: chaves.map(k => ({ chave: k, retornou: envio[k] })) });
+                if (!res || !res.sucesso) return false;
+                let atual = d === recolhasDia.data ? recolhasDia : lerRecolhasCache(d);
+                chaves.forEach(k => {
+                    let it = atual.itens.find(x => x.chave === k); if (it) it.retornou = envio[k];
+                    if (atual.pend[k] === envio[k]) delete atual.pend[k];
+                });
+                gravarRecolhasCache(d, atual);
+                if (atual === recolhasDia) renderizarRecolhas();
+                return Object.keys(atual.pend).length === 0;
+            } catch(e) { return false; }
+        }
+
+        function listarRecolhasPendentes() {
+            let lista = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                let k = localStorage.key(i); let m = k && k.match(/^lince_recolhas_(\d{2}\/\d{2}\/\d{4})$/);
+                if (!m) continue;
+                let n = Object.keys(lerRecolhasCache(m[1]).pend).length;
+                if (n) lista.push({ data: m[1], qtd: n });
+            }
+            return lista;
+        }
+
         function contarProdutoFaltante(i) {
             let nome = resumoNomesAtual[i]; if (!nome) return;
             novoRegistroDia(); selecionarProduto(nome);
@@ -978,6 +1115,7 @@
             produtoDetalheAtual = nomeProd;
             document.getElementById('lista-resumo-dia').style.display = 'none';
             document.getElementById('painel-progresso').style.display = 'none';
+            document.getElementById('painel-recolhas').style.display = 'none';
             let containerDet = document.getElementById('lista-detalhes-dia');
             containerDet.style.display = 'block';
             document.getElementById('btn-voltar-dia').onclick = () => { mostrarResumoDia(); renderizarResumoDia(); };
@@ -1300,8 +1438,14 @@
                 if (manual) mostrarToast(isSyncing ? "Já está sincronizando, aguarde..." : "Sem internet no momento.");
                 return;
             }
+            let recPend = listarRecolhasPendentes();
+            for (let r of recPend) await enviarRespostasRecolha(r.data);
             let lista = listarPendentesCelular();
-            if (!lista.length) { if (manual) mostrarToast("✅ Nada pendente."); atualizarHome(); return; }
+            if (!lista.length) {
+                let sobrou = listarRecolhasPendentes().length;
+                if (manual) mostrarToast(sobrou ? "⚠️ Não foi possível enviar as respostas das recolhas." : "✅ Nada pendente.");
+                atualizarHome(); return;
+            }
 
             isSyncing = true;
             let btn = document.getElementById('btn-enviar-pendentes');
@@ -1345,6 +1489,10 @@
                 let p = m[2].split('/'); if (new Date(p[2], p[1]-1, p[0]) >= limite) continue;
                 try { if (!(JSON.parse(localStorage.getItem(k)) || []).some(r => String(r.linha).startsWith("LOCAL_") || r.editado)) apagar.push(k); } catch(e) { apagar.push(k); }
             }
+            for (let i = 0; i < localStorage.length; i++) {
+                let k = localStorage.key(i); let m = k && k.match(/^lince_recolhas_(\d{2})\/(\d{2})\/(\d{4})$/);
+                if (m && new Date(m[3], m[2]-1, m[1]) < limite && !Object.keys(lerRecolhasCache(m[1]+'/'+m[2]+'/'+m[3]).pend).length) apagar.push(k);
+            }
             apagar.forEach(k => localStorage.removeItem(k));
         }
 
@@ -1352,9 +1500,22 @@
             let btn = document.getElementById('btn-gerar-relatorio');
             let user = "";
             if (moduloAtivo === 'vasilhame') {
-                let itemNaTela = document.querySelector('.hist-item b');
-                user = document.getElementById('form-usuario').value || (itemNaTela ? "MARIO CELSO DEVIDE" : prompt("Qual o seu nome para sair no relatório?"));
+                // conferente: o do formulário, senão o dos lançamentos do dia; só pergunta se não houver nenhum
+                let doDia = (registrosDoDiaAtivo.find(r => r.usuario) || {}).usuario;
+                user = document.getElementById('form-usuario').value || doDia || prompt("Qual o seu nome para sair no relatório?");
                 if (!user) return;
+            }
+
+            if (moduloAtivo === 'vasilhame' && recolhasDia.data === dataAtiva && recolhasDia.itens.length) {
+                let semResp = recolhasSemResposta();
+                if (semResp && !confirm(`${semResp} recolha(s) em aberto sem resposta.\n\nElas serão consideradas como JÁ RETORNADAS ao estoque (abatidas do CEV).\n\nGerar o PDF mesmo assim?`)) {
+                    recolhasAberto = true; renderizarRecolhas(); window.scrollTo(0, 0);
+                    return;
+                }
+                if (!(await enviarRespostasRecolha(dataAtiva))) {
+                    alert("❌ Não foi possível enviar as respostas das recolhas. Verifique a internet e tente de novo.");
+                    return;
+                }
             }
 
             let originalHTML = btn.innerHTML;
